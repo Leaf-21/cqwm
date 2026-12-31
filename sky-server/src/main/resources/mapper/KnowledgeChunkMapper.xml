@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.KnowledgeChunkMapper">
+
+    <insert id="insertBatch">
+        insert into knowledge_chunk (document_id, domain, source_id, doc_title, chunk_index, content, token_count,
+                                     embedding, embedding_model, embedding_dim, create_time, update_time)
+        values
+        <foreach collection="chunks" item="c" separator=",">
+            (#{c.documentId}, #{c.domain}, #{c.sourceId}, #{c.docTitle}, #{c.chunkIndex}, #{c.content},
+             #{c.tokenCount}, #{c.embedding,jdbcType=BLOB}, #{c.embeddingModel}, #{c.embeddingDim},
+             #{c.createTime}, #{c.updateTime})
+        </foreach>
+    </insert>
+
+    <sql id="textColumns">
+        c.id, c.document_id, c.domain, c.source_id, c.doc_title, c.chunk_index, c.content, c.token_count,
+        c.embedding_model, c.embedding_dim, c.create_time, c.update_time
+    </sql>
+
+    <select id="listByDocumentId" resultType="com.sky.entity.KnowledgeChunk">
+        select <include refid="textColumns"/>
+        from knowledge_chunk c
+        where c.document_id = #{documentId}
+        order by c.chunk_index asc
+    </select>
+
+    <select id="listWithEmbedding" resultType="com.sky.entity.KnowledgeChunk">
+        select c.id, c.document_id, c.domain, c.source_id, c.doc_title, c.chunk_index, c.embedding,
+               c.embedding_model, c.embedding_dim
+        from knowledge_chunk c
+                 join knowledge_document d on c.document_id = d.id
+        where d.status = 1
+          and c.embedding is not null
+          and c.embedding_dim is not null
+          and c.embedding_dim &gt; 0
+        order by c.id asc
+    </select>
+
+    <select id="listTextByDomain" resultType="com.sky.entity.KnowledgeChunk">
+        select <include refid="textColumns"/>
+        from knowledge_chunk c
+                 join knowledge_document d on c.document_id = d.id
+        where c.domain = #{domain}
+          and d.status = 1
+        order by c.id asc
+    </select>
+
+    <select id="searchIdsByKeywords" resultType="java.lang.Long">
+        select distinct c.id
+        from knowledge_chunk c
+                 join knowledge_document d on c.document_id = d.id
+        where c.domain = #{domain}
+          and d.status = 1
+          and (
+        <foreach collection="terms" item="term" separator=" or ">
+            c.content like concat('%', #{term}, '%')
+        </foreach>
+          )
+        order by c.id asc
+    </select>
+
+    <delete id="deleteByDocumentId">
+        delete
+        from knowledge_chunk
+        where document_id = #{documentId}
+    </delete>
+
+    <delete id="deleteByDocumentIds">
+        delete
+        from knowledge_chunk
+        where document_id in
+        <foreach collection="documentIds" item="documentId" open="(" separator="," close=")">
+            #{documentId}
+        </foreach>
+    </delete>
+
+    <select id="countByDomain" resultType="java.lang.Integer">
+        select count(*)
+        from knowledge_chunk c
+                 join knowledge_document d on c.document_id = d.id
+        where c.domain = #{domain}
+          and d.status = 1
+    </select>
+</mapper>

@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.ProductMapper">
+
+    <!-- 新增商品 SPU -->
+    <insert id="insert" parameterType="Product" useGeneratedKeys="true" keyProperty="spuId">
+        insert into product (name, category_id, price, image, description, selling_point, product_type, status,
+                             create_time, update_time, create_user, update_user)
+        values (#{name}, #{categoryId}, #{price}, #{image}, #{description}, #{sellingPoint}, #{productType}, #{status},
+                #{createTime}, #{updateTime}, #{createUser}, #{updateUser})
+    </insert>
+
+    <!-- 修改商品 SPU -->
+    <update id="update">
+        update product
+        <set>
+            <if test="name != null">name = #{name},</if>
+            <if test="categoryId != null">category_id = #{categoryId},</if>
+            <if test="price != null">price = #{price},</if>
+            <if test="image != null">image = #{image},</if>
+            <if test="description != null">description = #{description},</if>
+            <if test="sellingPoint != null">selling_point = #{sellingPoint},</if>
+            <if test="productType != null">product_type = #{productType},</if>
+            <if test="status != null">status = #{status},</if>
+            update_time = #{updateTime},
+            update_user = #{updateUser}
+        </set>
+        where spu_id = #{spuId}
+    </update>
+
+    <!-- 管理端商品分页查询 -->
+    <select id="pageQuery" resultType="com.sky.vo.ProductVO">
+        select p.spu_id, p.name, p.category_id, p.price, p.image, p.description, p.selling_point, p.product_type,
+               p.status, p.update_time, c.name as category_name
+        from product p
+        left join category c on p.category_id = c.id
+        <where>
+            <if test="name != null and name != ''">
+                and p.name like concat('%', #{name}, '%')
+            </if>
+            <if test="categoryId != null">
+                and p.category_id = #{categoryId}
+            </if>
+            <if test="status != null">
+                and p.status = #{status}
+            </if>
+            <if test="productType != null">
+                and p.product_type = #{productType}
+            </if>
+        </where>
+        order by p.update_time desc, p.spu_id desc
+    </select>
+
+    <!-- 根据 SPU id 查询商品视图 -->
+    <select id="getVOById" resultType="com.sky.vo.ProductVO">
+        select p.spu_id, p.name, p.category_id, p.price, p.image, p.description, p.selling_point, p.product_type,
+               p.status, p.update_time, c.name as category_name
+        from product p
+        left join category c on p.category_id = c.id
+        where p.spu_id = #{spuId}
+    </select>
+
+    <!-- 根据 SPU id 查询商品实体 -->
+    <select id="getById" resultType="com.sky.entity.Product">
+        select *
+        from product
+        where spu_id = #{spuId}
+    </select>
+
+    <!-- 用户端上架商品列表（仅返回存在上架 SKU 的商品） -->
+    <select id="listOnSale" resultType="com.sky.vo.ProductVO">
+        select distinct p.spu_id, p.name, p.category_id, p.price, p.image, p.description, p.selling_point,
+               p.product_type, p.status, p.update_time, c.name as category_name
+        from product p
+        left join category c on p.category_id = c.id
+        join product_sku s on s.spu_id = p.spu_id and s.status = 1
+        where p.status = 1
+          and p.product_type = #{productType}
+        <if test="categoryId != null">
+            and p.category_id = #{categoryId}
+        </if>
+        order by p.update_time desc, p.spu_id desc
+    </select>
+
+    <!-- 用户端按关键词结构化搜索上架商品 -->
+    <select id="searchOnSale" resultType="com.sky.vo.ProductVO">
+        select distinct p.spu_id, p.name, p.category_id, p.price, p.image, p.description, p.selling_point,
+               p.product_type, p.status, p.update_time, c.name as category_name
+        from product p
+        left join category c on p.category_id = c.id
+        join product_sku s on s.spu_id = p.spu_id and s.status = 1
+        where p.status = 1
+          and p.product_type = #{productType}
+        <if test="categoryId != null">
+            and p.category_id = #{categoryId}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and (
+                p.name like concat('%', #{keyword}, '%')
+                or p.description like concat('%', #{keyword}, '%')
+                or p.selling_point like concat('%', #{keyword}, '%')
+                or s.name like concat('%', #{keyword}, '%')
+                or s.spec_json like concat('%', #{keyword}, '%')
+            )
+        </if>
+        order by p.update_time desc, p.spu_id desc
+    </select>
+
+    <!-- 管理端按分类查询上架商品 -->
+    <select id="listByCategory" resultType="com.sky.entity.Product">
+        select *
+        from product
+        where product_type = #{productType}
+          and status = 1
+        <if test="categoryId != null">
+            and category_id = #{categoryId}
+        </if>
+        order by spu_id desc
+    </select>
+
+    <!-- 删除商品 SPU -->
+    <delete id="deleteById">
+        delete
+        from product
+        where spu_id = #{spuId}
+    </delete>
+
+    <!-- 更新商品展示价 -->
+    <update id="updatePrice">
+        update product
+        set price = #{price},
+            update_time = now()
+        where spu_id = #{spuId}
+    </update>
+
+    <!-- 分类下商品数量 -->
+    <select id="countByCategoryId" resultType="java.lang.Integer">
+        select count(*)
+        from product
+        where category_id = #{categoryId}
+    </select>
+
+    <!-- 按类型与上下架状态统计数量 -->
+    <select id="countByStatusAndType" resultType="java.lang.Integer">
+        select count(*)
+        from product
+        where status = #{status}
+          and product_type = #{productType}
+    </select>
+</mapper>

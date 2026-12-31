@@ -1,0 +1,71 @@
+server:
+  port: 8080
+
+spring:
+  profiles:
+    active: dev
+  main:
+    allow-circular-references: true
+  mvc:
+    pathmatch:
+      matching-strategy: ant_path_matcher
+  datasource:
+    druid:
+      driver-class-name: ${sky.datasource.driver-class-name}
+      url: jdbc:mysql://${sky.datasource.host}:${sky.datasource.port}/${sky.datasource.database}?serverTimezone=Asia/Shanghai&useUnicode=true&characterEncoding=utf-8&zeroDateTimeBehavior=convertToNull&useSSL=false&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true
+      username: ${sky.datasource.username}
+      password: ${sky.datasource.password}
+  redis:
+    host: ${sky.redis.host}
+    port: ${sky.redis.port}
+    password: ${sky.redis.password}
+    database: ${sky.redis.database}
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  type-aliases-package: com.sky.entity
+  configuration:
+    map-underscore-to-camel-case: true
+
+logging:
+  level:
+    com:
+      sky:
+        mapper: debug
+        service: info
+        controller: info
+
+sky:
+  jwt:
+    admin-secret-key: ${SKY_JWT_ADMIN_SECRET:mall-admin-secret}
+    admin-ttl: 7200000
+    admin-token-name: token
+    user-secret-key: ${SKY_JWT_USER_SECRET:mall-user-secret}
+    user-ttl: 7200000
+    user-token-name: authentication
+  shop:
+    address: 商城自营仓
+    shipping-fee: ${SKY_SHIPPING_FEE:0.00}
+  upload:
+    dir: ${SKY_UPLOAD_DIR:./uploads}
+  ai:
+    base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    api-key: ${AI_API_KEY:}
+    chat-model: ${AI_CHAT_MODEL:qwen3.8-flash}
+    embedding-model: ${AI_EMBEDDING_MODEL:qwen3.7-text-embedding-flash}
+    chat-timeout-ms: ${AI_CHAT_TIMEOUT_MS:60000}
+    embedding-timeout-ms: ${AI_EMBEDDING_TIMEOUT_MS:15000}
+    embedding-batch-size: 10
+  rag:
+    internal-token: ${RAG_INTERNAL_TOKEN:mall-rag-internal}
+    top-k: 5
+    candidate-multiplier: 3
+    chunk-size: 400
+    chunk-overlap: 80
+    dense-weight: 0.6
+    sparse-weight: 0.4
+    rrf-k: 60
+    min-dense-score: 0.2
+    min-fused-score: 0.3
+    max-query-terms: 8
+    bootstrap-enabled: ${RAG_BOOTSTRAP_ENABLED:true}

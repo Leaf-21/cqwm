@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.ShoppingCartMapper">
+
+    <!-- 插入购物车数据 -->
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        insert into shopping_cart (name, image, user_id, spu_id, sku_id, spec_json, number, amount, create_time)
+        values (#{name}, #{image}, #{userId}, #{spuId}, #{skuId}, #{specJson}, #{number}, #{amount}, #{createTime})
+    </insert>
+
+    <!-- 更新数量和金额 -->
+    <update id="updateNumberById">
+        update shopping_cart
+        set number = #{number},
+            amount = #{amount}
+        where id = #{id}
+    </update>
+
+    <!-- 清空购物车 -->
+    <delete id="deleteByUserId">
+        delete
+        from shopping_cart
+        where user_id = #{userId}
+    </delete>
+
+    <!-- 根据 id 删除 -->
+    <delete id="deleteById">
+        delete
+        from shopping_cart
+        where id = #{id}
+    </delete>
+
+    <!-- 删除引用了某 SKU 的购物车记录 -->
+    <delete id="deleteBySkuId">
+        delete
+        from shopping_cart
+        where sku_id = #{skuId}
+    </delete>
+
+    <!-- 条件查询 -->
+    <select id="list" resultType="com.sky.entity.ShoppingCart">
+        select *
+        from shopping_cart
+        <where>
+            <if test="userId != null">and user_id = #{userId}</if>
+            <if test="skuId != null">and sku_id = #{skuId}</if>
+        </where>
+        order by create_time desc, id desc
+    </select>
+</mapper>

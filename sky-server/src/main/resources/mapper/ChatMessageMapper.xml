@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.ChatMessageMapper">
+
+    <insert id="insert" parameterType="ChatMessage" useGeneratedKeys="true" keyProperty="id">
+        insert into chat_message (session_id, role, content, tool_name, tool_call_id, sources_json, create_time)
+        values (#{sessionId}, #{role}, #{content}, #{toolName}, #{toolCallId}, #{sourcesJson}, #{createTime})
+    </insert>
+
+    <select id="listBySessionId" resultType="com.sky.entity.ChatMessage">
+        select *
+        from (
+            select *
+            from chat_message
+            where session_id = #{sessionId}
+            order by id desc
+            limit #{limit}
+        ) recent
+        order by id asc
+    </select>
+</mapper>

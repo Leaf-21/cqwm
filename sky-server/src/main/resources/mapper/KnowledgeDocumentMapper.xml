@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.KnowledgeDocumentMapper">
+
+    <insert id="insert" parameterType="KnowledgeDocument" useGeneratedKeys="true" keyProperty="id">
+        insert into knowledge_document (title, domain, source_type, source_id, content, status, create_time, update_time)
+        values (#{title}, #{domain}, #{sourceType}, #{sourceId}, #{content}, #{status}, #{createTime}, #{updateTime})
+    </insert>
+
+    <select id="getById" resultType="com.sky.entity.KnowledgeDocument">
+        select *
+        from knowledge_document
+        where id = #{id}
+    </select>
+
+    <select id="pageQuery" resultType="com.sky.vo.KnowledgeDocumentVO">
+        select d.id, d.title, d.domain, d.source_type, d.source_id, d.status, d.create_time, d.update_time,
+               (select count(*) from knowledge_chunk c where c.document_id = d.id) as chunk_count
+        from knowledge_document d
+        <where>
+            <if test="domain != null and domain != ''">
+                and d.domain = #{domain}
+            </if>
+            <if test="keyword != null and keyword != ''">
+                and d.title like concat('%', #{keyword}, '%')
+            </if>
+        </where>
+        order by d.id desc
+    </select>
+
+    <select id="listByDomain" resultType="com.sky.entity.KnowledgeDocument">
+        select *
+        from knowledge_document
+        where domain = #{domain}
+        order by id asc
+    </select>
+
+    <select id="listIdsBySourceIds" resultType="java.lang.Long">
+        select id
+        from knowledge_document
+        where domain = #{domain}
+          and source_type = #{sourceType}
+          and source_id in
+        <foreach collection="sourceIds" item="sourceId" open="(" separator="," close=")">
+            #{sourceId}
+        </foreach>
+        order by id asc
+    </select>
+
+    <delete id="deleteById">
+        delete
+        from knowledge_document
+        where id = #{id}
+    </delete>
+
+    <delete id="deleteByIds">
+        delete
+        from knowledge_document
+        where id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </delete>
+
+    <select id="countByDomain" resultType="java.lang.Integer">
+        select count(*)
+        from knowledge_document
+        where domain = #{domain}
+    </select>
+</mapper>

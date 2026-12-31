@@ -1,0 +1,12 @@
+**/target/
+.idea/
+*.iml
+*.class
+*.log
+uploads/
+logs/
+.env
+api.txt
+.mysql-data/
+**/node_modules/
+**/dist/

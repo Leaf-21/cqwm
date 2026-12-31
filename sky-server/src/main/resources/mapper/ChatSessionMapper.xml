@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.ChatSessionMapper">
+
+    <insert id="insert" parameterType="ChatSession">
+        insert into chat_session (id, user_id, title, create_time, update_time, last_message_time)
+        values (#{id}, #{userId}, #{title}, #{createTime}, #{updateTime}, #{lastMessageTime})
+    </insert>
+
+    <select id="getById" resultType="com.sky.entity.ChatSession">
+        select *
+        from chat_session
+        where id = #{id}
+    </select>
+
+    <select id="listByUserId" resultType="com.sky.vo.ChatSessionVO">
+        select s.id,
+               s.title,
+               s.create_time,
+               s.last_message_time,
+               (select count(*) from chat_message m where m.session_id = s.id) as message_count
+        from chat_session s
+        where s.user_id = #{userId}
+        order by s.last_message_time desc, s.create_time desc
+        limit #{limit}
+    </select>
+
+    <update id="update">
+        update chat_session
+        <set>
+            <if test="title != null and title != ''">
+                title = #{title},
+            </if>
+            <if test="updateTime != null">
+                update_time = #{updateTime},
+            </if>
+            <if test="lastMessageTime != null">
+                last_message_time = #{lastMessageTime},
+            </if>
+        </set>
+        where id = #{id}
+    </update>
+</mapper>

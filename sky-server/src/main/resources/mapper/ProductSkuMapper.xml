@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.ProductSkuMapper">
+
+    <!-- 新增 SKU -->
+    <insert id="insert" parameterType="ProductSku" useGeneratedKeys="true" keyProperty="skuId">
+        insert into product_sku (spu_id, name, spec_json, price, stock, image, status, create_time, update_time)
+        values (#{spuId}, #{name}, #{specJson}, #{price}, #{stock}, #{image}, #{status}, #{createTime}, #{updateTime})
+    </insert>
+
+    <!-- 修改 SKU -->
+    <update id="update">
+        update product_sku
+        <set>
+            <if test="name != null">name = #{name},</if>
+            <if test="specJson != null">spec_json = #{specJson},</if>
+            <if test="price != null">price = #{price},</if>
+            <if test="stock != null">stock = #{stock},</if>
+            <if test="image != null">image = #{image},</if>
+            <if test="status != null">status = #{status},</if>
+            update_time = #{updateTime}
+        </set>
+        where sku_id = #{skuId}
+    </update>
+
+    <!-- 查询某 SPU 下的 SKU -->
+    <select id="listBySpuId" resultType="com.sky.entity.ProductSku">
+        select *
+        from product_sku
+        where spu_id = #{spuId}
+        <if test="status != null">
+            and status = #{status}
+        </if>
+        order by sku_id asc
+    </select>
+
+    <!-- 批量查询多个 SPU 的 SKU -->
+    <select id="listBySpuIds" resultType="com.sky.entity.ProductSku">
+        select *
+        from product_sku
+        where spu_id in
+        <foreach collection="spuIds" item="spuId" open="(" separator="," close=")">
+            #{spuId}
+        </foreach>
+        <if test="status != null">
+            and status = #{status}
+        </if>
+        order by sku_id asc
+    </select>
+
+    <!-- 根据 skuId 查询 -->
+    <select id="getById" resultType="com.sky.entity.ProductSku">
+        select *
+        from product_sku
+        where sku_id = #{skuId}
+    </select>
+
+    <!-- 删除单个 SKU -->
+    <delete id="deleteById">
+        delete
+        from product_sku
+        where sku_id = #{skuId}
+    </delete>
+
+    <!-- 删除某 SPU 下全部 SKU -->
+    <delete id="deleteBySpuId">
+        delete
+        from product_sku
+        where spu_id = #{spuId}
+    </delete>
+
+    <!-- 原子扣减库存：SKU 上架且库存充足才成功 -->
+    <update id="deductStock">
+        update product_sku
+        set stock = stock - #{number},
+            update_time = now()
+        where sku_id = #{skuId}
+          and status = 1
+          and stock &gt;= #{number}
+    </update>
+
+    <!-- 回补库存 -->
+    <update id="restoreStock">
+        update product_sku
+        set stock = stock + #{number},
+            update_time = now()
+        where sku_id = #{skuId}
+    </update>
+
+    <!-- 上架 SKU 最低价 -->
+    <select id="minOnSalePrice" resultType="java.math.BigDecimal">
+        select min(price)
+        from product_sku
+        where spu_id = #{spuId}
+          and status = 1
+    </select>
+</mapper>

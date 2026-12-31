@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.sky.mapper.ComboMapper">
+
+    <sql id="comboColumns">
+        p.spu_id, p.category_id, p.name, p.price, p.status, p.description, p.image, p.update_time,
+        c.name as category_name,
+        (select s.sku_id from product_sku s where s.spu_id = p.spu_id order by s.sku_id asc limit 1) as sku_id,
+        (select s.stock from product_sku s where s.spu_id = p.spu_id order by s.sku_id asc limit 1) as stock
+    </sql>
+
+    <!-- 管理端组合套餐分页 -->
+    <select id="pageQuery" resultType="com.sky.vo.ComboVO">
+        select <include refid="comboColumns"/>
+        from product p
+        left join category c on p.category_id = c.id
+        where p.product_type = 2
+        <if test="name != null and name != ''">
+            and p.name like concat('%', #{name}, '%')
+        </if>
+        <if test="categoryId != null">
+            and p.category_id = #{categoryId}
+        </if>
+        <if test="status != null">
+            and p.status = #{status}
+        </if>
+        order by p.update_time desc, p.spu_id desc
+    </select>
+
+    <!-- 组合套餐视图 -->
+    <select id="getVOBySpuId" resultType="com.sky.vo.ComboVO">
+        select <include refid="comboColumns"/>
+        from product p
+        left join category c on p.category_id = c.id
+        where p.product_type = 2
+          and p.spu_id = #{spuId}
+    </select>
+
+    <!-- 用户端上架组合套餐列表 -->
+    <select id="listOnSale" resultType="com.sky.vo.ComboVO">
+        select <include refid="comboColumns"/>
+        from product p
+        left join category c on p.category_id = c.id
+        where p.product_type = 2
+          and p.status = 1
+        <if test="categoryId != null">
+            and p.category_id = #{categoryId}
+        </if>
+          and exists (select 1 from product_sku s where s.spu_id = p.spu_id and s.status = 1)
+        order by p.update_time desc, p.spu_id desc
+    </select>
+
+    <!-- 组合明细实体 -->
+    <select id="getItemsByComboSpuId" resultType="com.sky.entity.ComboItem">
+        select *
+        from product_combo_item
+        where combo_spu_id = #{comboSpuId}
+        order by id asc
+    </select>
+
+    <!-- 组合明细视图 -->
+    <select id="getItemVOsByComboSpuId" resultType="com.sky.vo.ComboItemVO">
+        select ci.sku_id,
+               coalesce(ps.name, ci.name)       as product_name,
+               ps.spec_json,
+               ci.copies,
+               coalesce(ps.image, p.image)      as image,
+               p.description,
+               ci.price
+        from product_combo_item ci
+        left join product_sku ps on ci.sku_id = ps.sku_id
+        left join product p on ps.spu_id = p.spu_id
+        where ci.combo_spu_id = #{comboSpuId}
+        order by ci.id asc
+    </select>
+
+    <!-- 批量插入组合明细 -->
+    <insert id="insertItems">
+        insert into product_combo_item (combo_spu_id, sku_id, name, price, copies)
+        values
+        <foreach collection="items" item="item" separator=",">
+            (#{item.comboSpuId}, #{item.skuId}, #{item.name}, #{item.price}, #{item.copies})
+        </foreach>
+    </insert>
+
+    <!-- 删除组合明细 -->
+    <delete id="deleteItemsByComboSpuId">
+        delete
+        from product_combo_item
+        where combo_spu_id = #{comboSpuId}
+    </delete>
+
+    <!-- 查询引用指定 SKU 的组合套餐 SPU -->
+    <select id="getComboSpuIdsBySkuId" resultType="java.lang.Long">
+        select distinct combo_spu_id
+        from product_combo_item
+        where sku_id = #{skuId}
+    </select>
+
+    <!-- 查询引用指定商品（任一 SKU）的组合套餐 SPU -->
+    <select id="getComboSpuIdsBySpuId" resultType="java.lang.Long">
+        select distinct ci.combo_spu_id
+        from product_combo_item ci
+        join product_sku s on ci.sku_id = s.sku_id
+        where s.spu_id = #{spuId}
+    </select>
+
+    <!-- 统计引用某 SKU 的组合明细数 -->
+    <select id="countBySkuId" resultType="java.lang.Integer">
+        select count(*)
+        from product_combo_item
+        where sku_id = #{skuId}
+    </select>
+
+    <!-- 统计引用一组 SKU 的组合明细数 -->
+    <select id="countBySkuIds" resultType="java.lang.Integer">
+        select count(*)
+        from product_combo_item
+        where sku_id in
+        <foreach collection="skuIds" item="skuId" open="(" separator="," close=")">
+            #{skuId}
+        </foreach>
+    </select>
+</mapper>
