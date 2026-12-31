@@ -1,32 +1,116 @@
-# 自营商城系统（Mall）
+# 云选商城（Mall）
 
-由《苍穹外卖》多模块工程迁移而来的**单商户自营商城**，并预留 RAG 智能导购/客服链路（阶段 2、3 实施）。
+> 基于《苍穹外卖》多模块工程改造的 **单商户自营商城 + RAG 智能导购/客服** 全栈项目。
 
-- 基线：`shuhongfan/sky-take-out`（commit `267313f`）
-- 改造方案：[MIGRATION_PLAN.md](MIGRATION_PLAN.md)
-- 当前进度：**阶段 1（业务域迁移）、阶段 2（RAG 知识库 + 混合检索）、阶段 3（智能导购/客服 Agent）均已完成**。
+项目保留原工程的 `Controller → Service → Mapper` 三层架构与 `Result<T>` / `PageResult` / `BaseException` 约定，将“菜品、套餐、口味”迁移为“商品 SPU/SKU、组合套餐”，并叠加一条可追溯的 RAG 问答与 Function Calling 业务工具链路。
 
-## 模块结构
-
-| 模块 | 说明 |
+| 维度 | 说明 |
 | --- | --- |
-| `sky-common` | 统一返回 `Result<T>`、异常、常量、JWT、上下文 |
-| `sky-pojo` | Entity / DTO / VO（商品 SPU/SKU、组合套餐、订单、购物车等） |
-| `sky-server` | Controller → Service → Mapper 三层 + MyBatis XML + 配置 |
-| `mall-frontend` | Vue 3 + Vite + Element Plus 前端：用户端商城 H5 + 管理后台 + SSE 智能导购 |
-| `sql/` | `mall_schema.sql`、`mall_data.sql` |
-| `sky-server/src/main/resources/mapper/` | MyBatis XML |
+| 后端 | Spring Boot **2.7.3**、MyBatis、PageHelper、MySQL 8、Redis、Knife4j |
+| 前端 | Vue 3、Vite、Vue Router（Hash）、Element Plus、Axios |
+| AI | 阿里云百炼 OpenAI 兼容接口：`qwen3.8-flash` + `qwen3.7-text-embedding-flash`（1024 维） |
+| 核心能力 | 商城交易闭环、SKU 级库存事务、RAG 混合检索、SSE 流式对话、Function Calling 工具 |
+| 质量 | 后端 **117** 个单元/接口测试全部通过；前端生产构建通过；真实百炼接口验收通过 |
+| 基线 | `shuhongfan/sky-take-out`（commit `267313f`），迁移方案见 [MIGRATION_PLAN.md](MIGRATION_PLAN.md) |
 
-保留原项目约定：`Result<T>` / `PageResult` 分页、自定义异常继承 `BaseException` 并由 `GlobalExceptionHandler` 处理、`@AutoFill` 审计字段、Lombok、PageHelper、Knife4j（`/doc.html`）。
+## 目录
 
-## 环境要求
+- [功能亮点](#功能亮点)
+- [系统架构](#系统架构)
+- [项目结构](#项目结构)
+- [快速开始](#快速开始)
+- [核心业务设计](#核心业务设计)
+- [RAG 与 AI 导购](#rag-与-ai-导购)
+- [接口速览](#接口速览)
+- [验收示例](#验收示例)
+- [测试](#测试)
+- [说明与边界](#说明与边界)
 
-- JDK 17+（本地验证 JDK 21；Lombok 升级到 1.18.36 以兼容）
-- MySQL 8.x
-- Maven 3.9+（使用 `mvnw` / `mvnw.cmd`，或本机 Maven）
-- Redis（项目保留 Redis 用于店铺状态/缓存/阶段 3 对话上下文；阶段 1 核心链路在 Redis 不可用时仍可工作，缓存清理会降级记录日志）
+## 功能亮点
+
+**用户端（H5）**
+- 模拟登录（`code=demo` 已预置地址与演示订单）、分类/关键词浏览、SPU 详情与 SKU 选规格、组合套餐加购
+- 购物车增减/清空、新增收货地址、服务端实时计价下单、模拟支付、订单列表/详情、取消、提醒发货、再来一单
+- **AI 智能导购**：SSE 流式对话、历史会话列表与加载、知识库检索开关、工具调用标签、来源 Chip 展示
+
+**管理后台**
+- 数据看板（今日经营数据、订单状态分布、近 30 天热销 Top10）
+- 分类管理、商品与 SKU 管理（含图片上传、上下架、级联下架组合套餐）
+- 组合套餐管理（组合明细、默认 SKU、套餐库存）
+- 订单管理（发货、拒单退款、取消、签收完成、详情）
+- 知识库管理（文档分页、上传 `.md`/`.txt` 规则、删除、全量重建向量索引）
+
+**RAG 与 Agent**
+- 商品知识库：按上架 SKU 自动构建文档，商品/SKU 变化后自动刷新索引，下架即移除
+- 规则知识库：Markdown 标题分节 + 滑动窗口切分，metadata 保留 `docTitle` / `chunkIndex`
+- 混合检索：Dense 余弦 + MySQL `LIKE` 候选 + BM25，加权 RRF 融合并做阈值过滤
+- 严格约束：检索片段注入 Prompt、回答来源校验、无检索/无命中固定拒答、订单问题工具先行、取消订单安全护栏
+
+## 系统架构
+
+```text
+┌────────────────────────────── 浏览器 ──────────────────────────────┐
+│  用户端 H5（Vue 3）                      管理后台（Vue 3 + Element Plus） │
+│  商城 / 购物车 / 订单 / AI 导购          看板 / 商品 / 组合 / 订单 / 知识库 │
+└───────────────────────────────┬────────────────────────────────────┘
+                                │ Vite 代理 /user /admin /internal /uploads
+┌───────────────────────────────▼────────────────────────────────────┐
+│                      sky-server（Spring Boot 2.7.3）                │
+│  Controller → Service → Mapper(MyBatis XML) → MySQL 8               │
+│  JWT 拦截器（管理端 token / 用户端 authentication）+ Redis          │
+│                                                                      │
+│  RAG 子链路                                                          │
+│  KnowledgeBootstrap → DocumentChunker → EmbeddingClient →            │
+│  knowledge_document / knowledge_chunk(embedding LONGBLOB)            │
+│  → InMemoryVectorStore（内存余弦）+ BM25（LIKE 候选）→ HybridRetrieval  │
+│                                                                      │
+│  Agent 子链路                                                        │
+│  /user/chat/stream → ChatAgentService → RAG 注入 → 工具规划(Function   │
+│  Calling) → ToolInvoker(queryOrder/cancelOrder/searchProductByKeyword)│
+│  → qwen3.8-flash 流式回答 → 来源校验 → SSE                           │
+└───────────────┬──────────────────────────────┬─────────────────────┘
+                │ OpenAI 兼容协议               │ 对话上下文
+        ┌───────▼────────┐              ┌──────▼──────┐
+        │ 阿里云百炼      │              │ Redis       │
+        │ qwen3.8-flash  │              │ chat:session│
+        │ text-embedding │              │ {sessionId} │
+        └────────────────┘              └─────────────┘
+```
+
+## 项目结构
+
+```text
+.
+├── sky-common/                      # Result、PageResult、异常、常量、JWT、配置属性
+├── sky-pojo/                        # Entity / DTO / VO
+├── sky-server/
+│   ├── src/main/java/com/sky/
+│   │   ├── controller/admin|user|internal
+│   │   ├── service / impl
+│   │   ├── mapper                     # MyBatis Mapper 接口
+│   │   ├── ai/                        # llm / tool / chat / memory（Agent 链路）
+│   │   └── rag/                       # bootstrap / chunk / embedding / vector / retrieval
+│   └── src/main/resources/
+│       ├── mapper/*.xml               # MyBatis XML
+│       └── knowledge/*.md             # 预置规则知识库
+├── mall-frontend/                    # Vue 3 + Vite + Element Plus
+│   └── src/{views,layouts,api,stores,router,styles}
+├── sql/
+│   ├── mall_schema.sql               # 业务表 + 知识库表 + 对话表
+│   └── mall_data.sql                 # 演示数据（商品/SKU/组合/地址/订单）
+├── MIGRATION_PLAN.md                 # 阶段 0 迁移方案与字段映射
+└── README.md
+```
 
 ## 快速开始
+
+### 环境要求
+
+- **JDK 17+**（推荐 17/21；本项目在 JDK 21 验证，Lombok 1.18.36）
+- **Maven 3.9+**（可使用仓库自带 `mvnw` / `mvnw.cmd`，或本机 `mvn`）
+- **MySQL 8.x**
+- **Redis**（用于店铺状态/缓存/对话上下文；Redis 不可用时阶段 1 核心链路与对话缓存会降级）
+- **Node.js 18+**（前端构建与开发服务器）
 
 ### 1. 初始化数据库
 
@@ -37,261 +121,46 @@ mysql -h127.0.0.1 -P3306 -uroot -p < sql/mall_data.sql
 
 默认库名 `mall`。种子数据包含：
 
-- 管理员 `admin / 123456`
-- 演示用户：`code=demo`（`openid=mock_demo`，`id=1`）及默认收货地址 `addressBookId=1`
-- 分类、9 个商品/组合 SPU、13 个 SKU（含“敏感肌修护保湿面霜”“敏感肌修护保湿套装”等）
-- 演示订单：`20250101001`（待发货，已支付）、`20250101002`（待发货，可用于取消工具验收）
-
-### 2. 配置（环境变量可覆盖）
-
-`sky-server/src/main/resources/application-dev.yml` 默认连接本机 `localhost:3306/mall`，账号 `root/root`：
-
-| 环境变量 | 默认值 |
+| 数据 | 说明 |
 | --- | --- |
-| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DATABASE` | `localhost` / `3306` / `mall` |
-| `MYSQL_USERNAME` / `MYSQL_PASSWORD` | `root` / `root` |
-| `REDIS_HOST` / `REDIS_PORT` / `REDIS_DATABASE` | `localhost` / `6379` / `0` |
-| `SKY_JWT_ADMIN_SECRET` / `SKY_JWT_USER_SECRET` | `mall-admin-secret` / `mall-user-secret` |
-| `SKY_SHIPPING_FEE` | `0.00`（默认包邮） |
-| `SKY_UPLOAD_DIR` | `./uploads` |
-| `AI_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1`（阿里云百炼兼容模式；建议填工作空间专属地址） |
-| `AI_API_KEY` | 空（为空时 RAG 自动使用本地哈希向量离线模式） |
-| `AI_CHAT_MODEL` | `qwen3.8-flash` |
-| `AI_EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash`（1024 维） |
-| `AI_CHAT_TIMEOUT_MS` / `AI_EMBEDDING_TIMEOUT_MS` | `60000` / `15000` |
-| `RAG_INTERNAL_TOKEN` | `mall-rag-internal`（`/internal/retrieval/search` 的 `X-Internal-Token`） |
-| `RAG_BOOTSTRAP_ENABLED` | `true` |
+| 管理员 | `admin / 123456` |
+| 演示用户 | 登录码 `demo`（`openid=mock_demo`，`id=1`），默认地址 `addressBookId=1` |
+| 商品 | 7 个普通商品 + 2 个组合套餐，共 13 个 SKU（含“敏感肌修护保湿面霜”“敏感肌修护保湿套装”） |
+| 演示订单 | `20250101001`（待发货/已支付）、`20250101002`（待发货，可用于取消工具验收） |
 
-> 安全约定：API Key 只通过环境变量注入，不写入 `application.yml`、SQL 或文档；`api.txt` 已加入 `.gitignore`，请勿提交真实密钥。
+### 2. 配置
 
-### 3. 构建与测试
+后端配置位于 `sky-server/src/main/resources/application.yml` 与 `application-dev.yml`，默认连接本机 MySQL `root/root`、Redis `localhost:6379`。所有敏感项均可用环境变量覆盖：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DATABASE` | `localhost` / `3306` / `mall` | 数据库连接 |
+| `MYSQL_USERNAME` / `MYSQL_PASSWORD` | `root` / `root` | 数据库账号 |
+| `REDIS_HOST` / `REDIS_PORT` / `REDIS_DATABASE` | `localhost` / `6379` / `0` | Redis |
+| `SKY_JWT_ADMIN_SECRET` / `SKY_JWT_USER_SECRET` | `mall-admin-secret` / `mall-user-secret` | JWT 密钥 |
+| `SKY_SHIPPING_FEE` | `0.00` | 运费（默认包邮） |
+| `SKY_UPLOAD_DIR` | `./uploads` | 本地上传目录 |
+| `AI_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 百炼兼容接口地址（建议填工作空间专属地址） |
+| `AI_API_KEY` | 空 | 百炼 API Key；为空时自动进入离线演示模式 |
+| `AI_CHAT_MODEL` | `qwen3.8-flash` | 对话模型 |
+| `AI_EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` | 向量模型（1024 维） |
+| `AI_CHAT_TIMEOUT_MS` / `AI_EMBEDDING_TIMEOUT_MS` | `60000` / `15000` | AI 接口超时 |
+| `RAG_INTERNAL_TOKEN` | `mall-rag-internal` | `/internal/retrieval/search` 的 `X-Internal-Token` |
+| `RAG_BOOTSTRAP_ENABLED` | `true` | 启动时自动导入规则并构建商品知识库 |
+
+> **安全约定**：API Key 只通过环境变量注入，禁止写入 `application.yml`、SQL、文档或提交到仓库。仓库已将 `api.txt`、`.env` 加入 `.gitignore`。
+
+### 3. 启动后端
 
 ```bash
-# Linux / macOS
-./mvnw clean test
-./mvnw clean package
-
-# Windows cmd
-mvnw.cmd clean test
-mvnw.cmd clean package
-
+# 构建并运行（Linux / macOS 用 ./mvnw；Windows 用 mvnw.cmd 或 mvn）
+mvn clean package -DskipTests
 java -jar sky-server/target/sky-server-1.0-SNAPSHOT.jar
 ```
 
-启动后：`http://localhost:8080/doc.html`（Knife4j 文档）。端口冲突可用 `--server.port=18080` 覆盖。
+默认端口 `8080`；如端口被占用可指定 `--server.port=18080`。
 
-### 4. 启动前端（mall-frontend）
-
-```bash
-cd mall-frontend
-npm install
-npm run dev          # http://127.0.0.1:5173
-# 生产构建与本地预览
-npm run build
-npm run preview      # http://127.0.0.1:4173
-```
-
-Vite 已配置代理：`/user`、`/admin`、`/internal`、`/uploads` → `http://127.0.0.1:18080`（可用环境变量 `VITE_BACKEND_URL` 覆盖）。前端使用 Hash 路由，页面入口：
-
-- 用户端：`http://127.0.0.1:5173/#/login`（登录码 `demo`；首页 / 购物车 / 我的订单 / AI 导购）
-- 管理后台：`http://127.0.0.1:5173/#/admin/login`（`admin / 123456`；数据看板 / 分类 / 商品与 SKU / 组合套餐 / 订单 / 知识库）
-
-前端功能覆盖：SKU 选规格加购与组合套餐加购、地址管理与结算（模拟支付）、订单支付/取消/提醒发货/再来一单/详情、SSE 流式 AI 导购（会话历史、知识库检索开关、工具标签与来源展示）、后台商品与 SKU 编辑（含图片上传）、组合套餐配置、订单发货/拒单/取消/完成、规则文档上传与索引重建。
-
-## 阶段 1 验收链路（curl）
-
-```bash
-BASE=http://127.0.0.1:8080
-
-# 1) 管理员登录
-ATOKEN=$(curl -s -X POST "$BASE/admin/employee/login" -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"123456"}' | jq -r '.data.token')
-
-# 2) 创建分类 → 创建商品 → 添加 SKU（商品创建返回 spuId）
-CATID=$(curl -s "$BASE/admin/category/page?page=1&pageSize=10&name=护肤" -H "token: $ATOKEN" | jq -r '.data.records[0].id')
-SPU=$(curl -s -X POST "$BASE/admin/product" -H "token: $ATOKEN" -H 'Content-Type: application/json' \
-  -d "{\"name\":\"示例商品\",\"categoryId\":$CATID,\"price\":49.90,\"description\":\"示例描述\",\"sellingPoint\":\"示例卖点\",\"status\":1}" | jq -r '.data')
-curl -s -X POST "$BASE/admin/product/sku" -H "token: $ATOKEN" -H 'Content-Type: application/json' \
-  -d "{\"spuId\":$SPU,\"name\":\"示例商品 标准版\",\"specJson\":\"{\\\"规格\\\":\\\"标准版\\\"}\",\"price\":49.90,\"stock\":10,\"status\":1}"
-
-# 3) 用户模拟登录（code 非空即可；demo 对应种子用户 id=1）
-UTOKEN=$(curl -s -X POST "$BASE/user/user/login" -H 'Content-Type: application/json' \
-  -d '{"code":"demo"}' | jq -r '.data.token')
-
-# 4) 浏览上架商品（仅返回上架 SKU）
-curl -s "$BASE/user/product/list?categoryId=1" -H "authentication: $UTOKEN" | jq
-
-# 5) 按 SKU 加购
-curl -s -X POST "$BASE/user/shoppingCart/add" -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d '{"skuId":1001}'
-curl -s "$BASE/user/shoppingCart/list" -H "authentication: $UTOKEN" | jq
-
-# 6) 下单（金额由服务端按 SKU 实时价重算，忽略客户端 amount；库存原子扣减）
-ORDER=$(curl -s -X POST "$BASE/user/order/submit" -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d '{"addressBookId":1,"payMethod":1,"remark":"curl 验收","shippingType":1}')
-echo "$ORDER" | jq
-ONUM=$(echo "$ORDER" | jq -r '.data.orderNumber')
-OID=$(echo "$ORDER" | jq -r '.data.id')
-
-# 7) 模拟支付
-curl -s -X PUT "$BASE/user/order/payment" -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d "{\"orderNumber\":\"$ONUM\",\"payMethod\":1}" | jq
-
-# 8) 查询订单详情：返回 productName / productId / skuId / specJson，不再出现 dishName / setmealId
-curl -s "$BASE/user/order/orderDetail/$OID" -H "authentication: $UTOKEN" | jq
-```
-
-验证库存：
-
-```sql
-SELECT sku_id, stock FROM product_sku WHERE sku_id = 1001;
-SELECT status, pay_status, cancel_reason FROM orders WHERE id = <订单id>;
-```
-
-取消订单（状态 1/2 可取消）会回补库存，已支付订单置 `pay_status=2`（模拟退款）。
-
-## 阶段 1 接口清单
-
-### 管理端（`/admin/**`，除登录外需 `token` 头）
-
-| 模块 | 端点 |
-| --- | --- |
-| 员工 | `POST /admin/employee/login`、`/logout`、`/page`、`/status/{status}`、`GET /{id}` 等（保留） |
-| 分类 | `POST /admin/category`、`GET /page`、`DELETE`、`PUT`、`POST /status/{status}`、`GET /list`（`type`: 1 商品分类 2 组合套餐分类） |
-| 商品 | `POST /admin/product`（返回 spuId）、`GET /page`、`GET /{spuId}`、`PUT`、`DELETE ?ids=`、`GET /list`、`POST /status/{status}?spuId=` |
-| SKU | `POST /admin/product/sku`、`PUT /admin/product/sku`、`DELETE /admin/product/sku/{skuId}`、`POST /admin/product/sku/status/{status}?skuId=` |
-| 组合套餐 | `POST /admin/combo`、`GET /page`、`GET /{spuId}`、`PUT`、`DELETE ?ids=`、`POST /status/{status}?spuId=`、`GET /list` |
-| 订单 | `GET /admin/order/conditionSearch`、`/statistics`、`/details/{id}`；`PUT /ship/{id}`（发货）、`/reject`（拒单/退款）、`/cancel`、`/complete/{id}`（签收完成） |
-| 工作台 | `GET /admin/workspace/businessData`、`/overviewOrders`、`/overviewProducts`、`/overviewCombos` |
-| 报表 | `GET /admin/report/turnoverStatistics`、`/userStatistics`、`/ordersStatistics`、`/top10`、`/export` |
-| 店铺/上传 | `PUT /admin/shop/{status}`、`GET /admin/shop/status`；`POST /admin/common/upload`（本地 `uploads/`，静态映射 `/uploads/**`） |
-
-### 用户端（`/user/**`，除登录/店铺状态外需 `authentication` 头）
-
-| 模块 | 端点 |
-| --- | --- |
-| 登录 | `POST /user/user/login`（模拟登录：`{"code":"demo"}` → `openid=mock_demo`） |
-| 商品 | `GET /user/product/list?categoryId=`、`GET /user/product/{spuId}`、`GET /user/product/search?keyword=&categoryId=` |
-| 组合套餐 | `GET /user/combo/list?categoryId=`、`GET /user/combo/items/{spuId}` |
-| 分类/地址/店铺 | `GET /user/category/list`、`/user/addressBook/**`、`GET /user/shop/status`（保留） |
-| 购物车 | `POST /user/shoppingCart/add`、`/sub`（body `{"skuId":...}`）、`GET /list`、`DELETE /clean` |
-| 订单 | `POST /user/order/submit`、`PUT /payment`（模拟支付）、`GET /historyOrders`、`GET /orderDetail/{id}`、`PUT /cancel/{id}`、`POST /repetition/{id}`、`GET /remindShipment/{id}` |
-
-## 核心设计
-
-- **SPU/SKU**：`product`（`product_type` 1 普通商品 / 2 组合套餐）+ `product_sku`（`spec_json`、`price`、`stock`）；`product.price` 自动同步为上架 SKU 最低价。
-- **组合套餐**：复用 `product(product_type=2)` + 一条默认 SKU（`{"套餐":"默认"}`）+ `product_combo_item`（combo_spu_id, sku_id, copies），购物车/订单统一按 `skuId` 闭环；下架普通商品会联动下架包含其 SKU 的组合套餐。
-- **订单状态机**：`1 待支付 → 2 待发货 → 3 已发货 → 4 已完成`；`5 已取消`（仅 1/2 可取消）；支付状态 `0 未支付 / 1 已支付 / 2 已退款`。常量见 `sky-common` 新增的 `OrderStatusConstant`、`PayStatusConstant`、`ProductStatusConstant`、`ProductTypeConstant`。
-- **库存**：下单事务内执行 `UPDATE product_sku SET stock = stock - #{n} WHERE sku_id = #{id} AND status = 1 AND stock >= #{n}`，影响行数不为 1 抛 `StockNotEnoughException` 回滚；取消/超时/拒单回补库存。
-- **金额**：服务端按 SKU 实时价 × 数量 + 运费配置计算，不信任客户端传入 `amount`。
-- **模拟支付与登录**：`/user/order/payment` 直接置已支付并返回 `MOCKPAY{orderNumber}`；`/user/user/login` 按 `code` 生成本地 `mock_{code}`，不调用微信/支付第三方。
-- **移除的外卖能力**：微信登录/支付与回调、阿里云 OSS、百度地图配送范围、菜品口味、套餐起售/停售、餐具/打包费字段、催单（改为提醒发货）。
-
-## 测试
-
-阶段 1 共 41 个单元/接口测试：
-
-- `ProductServiceImplTest`（商品保存/上下架联动/删除校验/SKU 最低价）
-- `ComboServiceImplTest`（组合创建/上架校验/删除引用校验）
-- `ShoppingCartServiceImplTest`（按 SKU 加购合并、下架拒绝、减少数量）
-- `OrderServiceImplTest`（服务端计价、原子扣库存、库存不足回滚、模拟支付、取消/拒单退款回补、发货/完成、再来一单跳过下架、超时取消）
-- `UserServiceImplTest`（模拟登录自动注册）
-- `MallControllerTest`（`Result<T>` 包装、异常处理、订单详情字段名）
-
-阶段 2 新增 32 个测试：`DocumentChunkerTest`、`TextTokenizerTest`、`Bm25ScorerTest`、`VectorCodecAndStoreTest`、`EmbeddingClientImplTest`、`HybridRetrievalServiceImplTest`、`KnowledgeIndexServiceImplTest`、`RetrievalControllerTest`。
-
-阶段 3 新增 44 个测试：`ChatAgentServiceImplTest`（11 个 SSE/工具先行/无检索硬门禁/取消护栏/离线降级）、`OrderIntentDetectorTest`、`ChatSessionServiceImplTest`、`RedisChatMemoryServiceImplTest`、`ToolRegistryAndInvokerTest`、`OrderToolsTest`、`ProductToolsTest`、`ChatControllerTest`，并补充 `OrderServiceImplTest` 的订单号查询用例。当前共 **117 个测试全部通过**。
-
-## 阶段 3：智能导购 / 客服 Agent（RAG + Function Calling + SSE）
-
-### 对话接口
-
-| 接口 | 说明 |
-| --- | --- |
-| `POST /user/chat/stream` | 请求头 `authentication`，请求体 `{ "sessionId": "可选", "message": "问题", "retrievalEnabled": true }`，返回 `text/event-stream` |
-| `GET /user/chat/sessions` | 返回当前用户最近 20 个历史会话（`id/title/messageCount/lastMessageTime`），前端“历史”按钮据此展示会话列表 |
-| `GET /user/chat/history?sessionId={id}` | 校验会话归属后返回 `Result<List<ChatMessageVO>>`（含 `sources` 来源列表） |
-
-SSE 事件顺序：`session`（`{sessionId}`）→ `sources`（`{sources:[ChatSourceVO], tools:[工具名]}`）→ `delta`（`{content}` 多次）→ `done`（`{sessionId, finishReason}`）；异常时发送 `error`（`{message}`）。`sources` 中商品来源 `domain=product, sourceId=skuId`，规则来源 `domain=rule, sourceId=文档id, docTitle=标题`，工具来源 `domain=tool, toolName=工具名`。
-
-### Function Calling 工具（真实业务接口）
-
-| 工具 | 类型 | 约束 |
-| --- | --- | --- |
-| `queryOrder(orderId)` | 只读 | `orderId` 兼容订单号或主键；仅可查当前登录用户订单；返回状态、金额、商品明细、物流公司与运单号、物流说明 |
-| `cancelOrder(orderId, reason)` | 写操作 | 仅用户明确要求取消时才可执行（模型误调用会被服务端拦截）；仅状态 `1待支付/2待发货` 可取消；复用 `OrderService.userCancelById` 回补库存、已支付置退款（`pay_status=2`） |
-| `searchProductByKeyword(keyword, categoryId)` | 只读 | 仅返回上架商品与上架 SKU 的真实价格/库存/规格；作为 RAG 的结构化补充 |
-
-- 工具通过自定义 `@AiTool` / `@AiToolParam` + `ToolRegistry` 扫描生成 OpenAI `tools` Schema，`ToolInvoker` 统一绑定 `BaseContext` 用户上下文与参数转换。
-- **工具先行约束**：每轮请求先做一次非流式规划轮（`stream=false`，其 `content` 不向前端输出）；若存在订单意图但模型未调用订单工具，服务端按订单号确定性兜底调用 `queryOrder`/`cancelOrder`；因此工具返回前不存在任何订单状态断言。
-- **无检索硬门禁**：`retrievalEnabled=false` 或商品/规则检索均无命中时，非订单问题不调用模型，直接流式输出 `知识库中暂无相关信息`；关闭检索时模型工具列表中也会剔除 `searchProductByKeyword`。
-- **来源校验**：Prompt 要求商品答案标注 `[来源: skuId=xxx]`、规则答案标注 `[来源: docTitle=标题]`、工具答案标注 `[来源: tool=工具名]`；流结束后校验引用，若缺失或全部非法则追加来自真实检索/工具集合的来源尾注。
-- **会话记忆**：Redis key `chat:session:{sessionId}` 保存最近 10 轮（20 条）user/assistant JSON 消息，TTL 24 小时；Redis 不可用时降级进程内缓存；MySQL `chat_session` / `chat_message` 保存全量历史与来源。
-- **离线演示模式**：未配置 `AI_API_KEY` 时，不调用远程模型，使用确定性模板基于真实检索片段/工具结果作答（同样带来源、无命中同样固定拒答），便于离线验收约束。
-
-### 对话验收示例
-
-```bash
-UTOKEN=$(curl -s -X POST http://127.0.0.1:8080/user/user/login -H 'Content-Type: application/json' \
-  -d '{"code":"demo"}' | jq -r '.data.token')
-
-# 查订单（工具 queryOrder）
-curl -s -N -X POST http://127.0.0.1:8080/user/chat/stream \
-  -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"帮我查一下订单 20250101001 的状态"}'
-
-# 商品咨询（商品 RAG）
-curl -s -N -X POST http://127.0.0.1:8080/user/chat/stream \
-  -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"这款面霜敏感肌能用吗"}'
-
-# 规则问答（规则 RAG）
-curl -s -N -X POST http://127.0.0.1:8080/user/chat/stream \
-  -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"拆封后还能退吗"}'
-
-# 关闭检索（应直接返回“知识库中暂无相关信息”）
-curl -s -N -X POST http://127.0.0.1:8080/user/chat/stream \
-  -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"有没有适合敏感肌的保湿面霜","retrievalEnabled":false}'
-
-# 取消订单（工具 cancelOrder，仅待支付/待发货）
-curl -s -N -X POST http://127.0.0.1:8080/user/chat/stream \
-  -H "authentication: $UTOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"帮我取消订单 20250101002，我不想要了"}'
-```
-
-## 阶段 2：RAG 知识库 + 混合检索
-
-### 能力与链路
-
-- **知识库构建**
-  - 商品知识库：启动时扫描全部上架普通商品与组合套餐 SKU，按 `商品名称/SKU编号/分类/价格/规格/卖点/描述` 拼接为文档，切分后调用 Embedding 写入 `knowledge_document` / `knowledge_chunk`（`source_id = skuId`，`embedding` 为 float32 小端序 1024 维 LONGBLOB，`embedding_model = qwen3.7-text-embedding-flash`）。
-  - 规则知识库：`classpath:knowledge/*.md` 预置 `退换货政策.md`、`物流说明.md`、`优惠规则.md`；启动时若 `domain=rule` 为空自动导入，按 Markdown 标题分节 + 滑动窗口切分（400 字 / 重叠 80），metadata 保存 `docTitle`、`chunkIndex`。
-  - 管理端 `POST /admin/knowledge/import` 支持上传 `.md` / `.txt` 规则文档，`DELETE /admin/knowledge/{id}` 删除并同步清理向量，`POST /admin/knowledge/rebuild` 全量重建；`GET /admin/knowledge/page` 查看文档与片段数。
-  - 商品/组合套餐新增、修改、SKU 变更、上下架、删除后自动刷新对应 SPU 的知识文档与向量（失败仅告警，可用 rebuild 修复）。
-- **混合检索**（`HybridRetrievalServiceImpl`）
-  - Dense：`qwen3.7-text-embedding-flash` 查询向量 + 内存向量索引余弦相似度；阈值 `sky.rag.min-dense-score=0.20`。
-  - Sparse：中文二元组/英文词 Tokenizer → MySQL `LIKE` 候选召回 → Java BM25（k1=1.5，b=0.75，df/avgdl 在域内全量片段统计）。
-  - 融合：加权 RRF（dense 0.6 / sparse 0.4，k=60），归一化到 `[0,1]`，低于 `sky.rag.min-fused-score=0.30` 过滤，返回 topK（上限 20）。
-  - 向量存储抽象为 `RetrievalService` + `VectorStore` SPI，当前为内存索引 + MySQL BLOB；后续可替换为 Redis Stack Vector / Milvus。
-  - 未配置 `AI_API_KEY` 时 `EmbeddingClient` 自动降级为确定性本地哈希向量（256 维），接口与检索链路仍可离线演示。
-
-### 检索接口
-
-```bash
-curl -s -X POST http://127.0.0.1:8080/internal/retrieval/search \
-  -H "X-Internal-Token: mall-rag-internal" -H "Content-Type: application/json" \
-  -d '{"query":"有没有适合敏感肌的保湿面霜","topK":3,"domain":"product"}' | jq
-
-curl -s -X POST http://127.0.0.1:8080/internal/retrieval/search \
-  -H "X-Internal-Token: mall-rag-internal" -H "Content-Type: application/json" \
-  -d '{"query":"拆封后还能退吗","topK":3,"domain":"rule"}' | jq
-```
-
-返回 `Result<List<RetrievedChunk>>`，每个片段包含 `content`、`sourceId`（商品为 `skuId`，规则为 `knowledge_document.id`）、`score`、`domain`、`docTitle`、`chunkIndex`。Token 错误返回 `{"code":0,"msg":"内部接口鉴权失败"}`；`domain` 非 `product/rule` 返回 `{"code":0,"msg":"domain 仅支持 product 或 rule"}`。
-
-### 真实百炼验证方式（示例）
+启用真实百炼模型（推荐）：
 
 ```bash
 export AI_BASE_URL='https://<workspace>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
@@ -301,15 +170,294 @@ export AI_EMBEDDING_MODEL=qwen3.7-text-embedding-flash
 java -jar sky-server/target/sky-server-1.0-SNAPSHOT.jar
 ```
 
-首次启动日志出现 `知识库初始化完成：ruleDocs=3, productDocs=13, ...` 后即可检索。
+首次启动会看到日志：
 
-## 验收对照（阶段 3）
+```text
+规则文档导入成功：id=1, title=退换货政策, chunks=4
+商品知识库重建：products=9, skuDocs=13
+知识库初始化完成：ruleDocs=3, productDocs=13, vectorSize(rule)=12, vectorSize(product)=13
+```
 
-| 验收问题 | 实测结果 |
+不配置 `AI_API_KEY` 也可运行：RAG 使用本地哈希向量（256 维），对话使用确定性模板回答（同样带来源、工具先行、无命中固定拒答）。
+
+### 4. 启动前端
+
+```bash
+cd mall-frontend
+npm install
+npm run dev          # http://127.0.0.1:5173
+```
+
+Vite 默认把 `/user`、`/admin`、`/internal`、`/uploads` 代理到 `http://127.0.0.1:8080`。如果后端使用其他端口，启动前端时指定：
+
+```bash
+VITE_BACKEND_URL=http://127.0.0.1:18080 npm run dev
+```
+
+生产构建与预览：
+
+```bash
+npm run build
+npm run preview      # http://127.0.0.1:4173（同样支持 VITE_BACKEND_URL）
+```
+
+### 5. 访问地址与账号
+
+| 入口 | 地址 | 账号 |
+| --- | --- | --- |
+| 用户端商城 H5 | `http://127.0.0.1:5173/#/login` | 登录码 `demo`（任意非空 code 自动注册） |
+| 管理后台 | `http://127.0.0.1:5173/#/admin/login` | `admin / 123456` |
+| 后端接口文档 | `http://127.0.0.1:8080/doc.html` | 管理端接口需 `token` 请求头，用户端需 `authentication` 请求头 |
+| 根路径 | `http://127.0.0.1:8080/` | 自动 302 跳转到 `/doc.html` |
+
+## 核心业务设计
+
+### 商品 SPU / SKU 与组合套餐
+
+- `product`（SPU）：`spu_id, name, category_id, price, image, description, selling_point, product_type, status`
+  - `product_type`：`1` 普通商品 / `2` 组合套餐
+  - `price` 为展示/起售价，SKU 变更后自动同步为“上架 SKU 最低价”
+- `product_sku`：`sku_id, spu_id, name, spec_json, price, stock, image, status`
+- 组合套餐复用 `product(product_type=2)` + 一条默认 SKU（`spec_json={"套餐":"默认"}`）+ `product_combo_item(combo_spu_id, sku_id, name, price, copies)`
+- 下架普通商品时，联动下架包含其 SKU 的组合套餐；购物车、订单统一按 `skuId` 闭环
+
+### 订单状态机
+
+```text
+1 待支付 ──支付──▶ 2 待发货 ──发货──▶ 3 已发货 ──签收──▶ 4 已完成
+   │                  │
+   └────取消/超时─────┴──取消/拒单──▶ 5 已取消（已支付订单 pay_status=2 已退款）
+```
+
+- 取消仅允许 `1 待支付 / 2 待发货`，取消/拒单/支付超时均回补库存
+- 支付状态：`0 未支付 / 1 已支付 / 2 已退款`；支付为模拟支付，返回 `MOCKPAY{orderNumber}`
+- 定时任务：超过 15 分钟未支付自动取消并回补库存；已发货超过 60 分钟自动完成
+
+### 库存与金额
+
+- 下单事务内原子扣减库存：
+
+```sql
+UPDATE product_sku
+SET stock = stock - #{number}
+WHERE sku_id = #{skuId} AND status = 1 AND stock >= #{number}
+```
+
+- 影响行数不为 1 时抛出 `StockNotEnoughException` 回滚整个下单事务
+- 订单金额由服务端按 SKU 实时价 × 数量 + 运费配置计算，不信任客户端传入的 `amount`
+
+### 模拟与清理项
+
+- 模拟登录：`code` 生成本地 `openid=mock_{code}`，不调用微信接口
+- 模拟支付：不接微信/支付宝，不接收支付回调
+- 移除的外卖专属能力：微信登录/支付、阿里云 OSS（改本地 `uploads/`）、百度地图配送范围、菜品口味、套餐起售停售、餐具/打包费字段、催单（改为提醒发货）
+
+## RAG 与 AI 导购
+
+### 1. 知识库构建
+
+| 知识域 | 数据来源 | 切分与元数据 | 更新时机 |
+| --- | --- | --- | --- |
+| `product` | 上架商品/组合的每个 SKU（名称、编号、分类、价格、规格、卖点、描述） | 按字符窗口切分；`source_id=skuId`，`doc_title=商品名`，`chunk_index` | 启动时为空则全量构建；商品新增/修改/SKU 变更/上下架/删除自动刷新单个 SPU |
+| `rule` | `resources/knowledge/*.md` 与后台上传的 `.md`/`.txt` | 按 Markdown 标题分节，超长按 400 字/重叠 80 字窗口切分；`source_id=文档id`，`doc_title=标题`，`chunk_index` | 启动时为空自动导入；后台上传/删除即时生效；可手动全量重建 |
+
+- 存储：`knowledge_document` 保存原文，`knowledge_chunk` 保存片段与 `embedding`（float32 小端序 1024 维 `LONGBLOB`）
+- 向量索引：`InMemoryVectorStore` 启动时从 MySQL 加载有效向量，按 `domain` 过滤做余弦召回；`VectorStore` 接口已抽象，可替换为 Redis Stack Vector / Milvus
+- 离线模式：未配置 `AI_API_KEY` 时 `EmbeddingClient` 切换为 256 维本地哈希向量
+- 后台管理：`/admin/knowledge/page`、`/admin/knowledge/import`、`/admin/knowledge/{id}`、`/admin/knowledge/rebuild`
+
+### 2. 混合检索
+
+`HybridRetrievalServiceImpl.search(query, topK, domain)`：
+
+1. **Dense 召回**：`qwen3.7-text-embedding-flash` 生成查询向量，内存索引按余弦相似度召回，阈值 `sky.rag.min-dense-score=0.20`
+2. **Sparse 召回**：`TextTokenizer`（中文二元组 + 英文/数字词）提取词项，MySQL `LIKE` 做候选召回，`Bm25Scorer`（k1=1.5，b=0.75）打分
+3. **加权 RRF 融合**：
+
+```text
+rrf = 0.6/(60+rank_dense) + 0.4/(60+rank_sparse)
+score = rrf / ((0.6+0.4)/(60+1))        // 归一化到 0~1
+```
+
+4. 融合分数低于 `sky.rag.min-fused-score=0.30` 过滤，按分数降序返回 TopK（上限 20）
+5. 向量调用失败时自动降级为仅 BM25 召回，不中断检索
+
+返回 `Result<List<RetrievedChunk>>`，片段字段：`content`、`sourceId`、`score`、`domain`、`docTitle`、`chunkIndex`。
+
+### 3. 对话 Agent 执行流程
+
+入口：`ChatAgentServiceImpl.process()`（`POST /user/chat/stream`，SSE）。
+
+```text
+会话校验/新建 → 读取 Redis 最近 10 轮 → 保存用户消息
+      │
+      ├─ 纯问候 → 直接流式回复（不检索、不调模型）
+      ├─ 订单意图但无订单号 → 直接要求补充订单号
+      │
+      ▼
+RAG 检索（商品域 + 规则域各 Top4；retrievalEnabled=false 可关闭）
+      │
+      ├─ 非订单问题且两域均无命中 → 固定回复“知识库中暂无相关信息”，流结束
+      │
+      ▼
+工具规划轮（stream=false，规划文本不向前端输出）
+      ├─ 模型返回 tool_calls → ToolInvoker 执行真实业务方法
+      └─ 未调用订单工具但存在订单意图 → 服务端按订单号强制兜底调用 queryOrder/cancelOrder
+      │
+      ▼
+组装最终消息（system + RAG 上下文 + 历史 + user + 工具结果 + 最终回答要求）
+      │
+      ▼
+qwen3.8-flash stream=true → delta 增量转发 → 来源校验/补齐尾注
+      │
+      ▼
+保存 assistant 消息与来源 → 更新 Redis → 发送 done
+```
+
+**SSE 事件**：`session`（`{sessionId}`）→ `sources`（`{sources, tools}`）→ `delta`（`{content}` 多次）→ `done`（`{sessionId, finishReason}`）；异常发送 `error`（`{message}`）。
+
+**Function Calling 工具**
+
+| 工具 | 类型 | 行为与约束 |
+| --- | --- | --- |
+| `queryOrder(orderId)` | 只读 | `orderId` 兼容订单号/主键；仅可查询当前用户订单；返回状态、支付状态、金额、商品明细、物流公司/单号/发货签收时间与物流说明 |
+| `cancelOrder(orderId, reason)` | 写操作 | 仅用户明确要求取消时可执行（模型误调用会被服务端拦截）；仅状态 `1待支付/2待发货` 可取消；事务内回补库存、已支付置 `pay_status=2` |
+| `searchProductByKeyword(keyword, categoryId)` | 只读 | 返回上架商品与上架 SKU 的真实 `skuId/specJson/price/stock/卖点`，作为 RAG 的结构化补充；检索关闭时从工具列表中剔除 |
+
+**关键约束**
+
+- **工具先行**：规划轮只做规划，其 `content` 不流式输出；订单状态断言只能发生在工具结果返回之后
+- **无检索硬门禁**：`retrievalEnabled=false` 或两域均无命中时，非订单问题不调用模型，固定输出 `知识库中暂无相关信息`
+- **来源校验**：Prompt 要求 `[来源: skuId=xxx]` / `[来源: docTitle=标题]` / `[来源: tool=工具名]`；流结束后若缺少有效引用，按真实检索/工具集合追加来源尾注
+- **会话记忆**：Redis `chat:session:{sessionId}` 保存最近 10 轮（20 条），TTL 24 小时，Redis 异常时降级内存缓存；MySQL `chat_session` / `chat_message` 保存全量历史与来源
+- **离线演示**：未配置 `AI_API_KEY` 时跳过远程模型，使用确定性模板基于真实检索/工具结果回答
+
+### 4. 已验收场景（真实百炼 `qwen3.8-flash`）
+
+| 用户问题 | 实际链路 | 结果 |
+| --- | --- | --- |
+| 帮我查一下订单 20250101001 的状态 | `tools=["queryOrder"]` → 真实订单表 | 待发货、已支付、商品与物流情况，带 `[来源: tool=queryOrder]` |
+| 这款面霜敏感肌能用吗 | 商品 RAG（SKU 1002/1001） | 引用面霜敏感肌可用、神经酰胺等描述，标注 `[来源: skuId=1002]`、`[来源: skuId=1001]` |
+| 拆封后还能退吗 | 规则 RAG 命中 `退换货政策` chunkIndex=1 | 区分非质量问题与质量问题例外，标注 `[来源: docTitle=退换货政策]` |
+| 关闭检索问保湿面霜 | 无检索、非订单 | 仅 1 个 delta：`知识库中暂无相关信息`，`sources=[]`、`tools=[]`，未调用模型 |
+| 帮我取消订单 20250101002，我不想要了 | `tools=["cancelOrder"]` | 订单 `status=5`、`pay_status=2`、`cancel_reason=用户不想要了`，SKU 1005 库存 `200→201`；重复取消返回失败原因，不重复退款 |
+| 请用商品搜索工具查咖啡价格和库存 | `tools=["searchProductByKeyword"]` | 返回 SKU 1008 真实价格 59.00、库存 180，标注 `[来源: skuId=1008]` |
+| 同一会话追问“那它有 50ml 的吗？多少钱？” | Redis 多轮上下文 + 商品 RAG | 结合上文回答 50ml/129.00 元，带 `[来源: skuId=1001]` |
+
+### 5. 内部检索接口
+
+```bash
+curl -s -X POST "${BASE:-http://127.0.0.1:8080}/internal/retrieval/search" \
+  -H "X-Internal-Token: mall-rag-internal" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"有没有适合敏感肌的保湿面霜","topK":3,"domain":"product"}'
+
+curl -s -X POST "${BASE:-http://127.0.0.1:8080}/internal/retrieval/search" \
+  -H "X-Internal-Token: mall-rag-internal" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"拆封后还能退吗","topK":3,"domain":"rule"}'
+```
+
+Token 错误返回 `{"code":0,"msg":"内部接口鉴权失败"}`；`domain` 非 `product/rule` 返回 `{"code":0,"msg":"domain 仅支持 product 或 rule"}`。
+
+## 接口速览
+
+> 除登录与 SSE 外，所有 JSON 接口统一返回 `Result<T>`（`code=1` 成功、`code=0` 失败）。管理端请求头 `token`，用户端请求头 `authentication`。
+
+### 用户端
+
+| 模块 | 端点 |
 | --- | --- |
-| “帮我查一下订单 20250101001 的状态” | SSE `tools=["queryOrder"]`，回答状态为“待发货、已支付”，带 `[来源: tool=queryOrder]`，内容来自数据库真实订单 |
-| “这款面霜敏感肌能用吗” | 商品 RAG 召回 `skuId=1002/1001`，回答引用面霜描述并标注 `[来源: skuId=1002]`、`[来源: skuId=1001]` |
-| “拆封后还能退吗” | 规则 RAG 命中 `退换货政策` 第 2 个片段，回答区分“非质量问题不支持无理由退货”与质量问题例外，标注 `[来源: docTitle=退换货政策]` |
-| 关闭检索问保湿面霜 | 仅 1 个 `delta`，内容严格为 `知识库中暂无相关信息`，`sources=[]`、`tools=[]`，未调用模型 |
-| “帮我取消订单 20250101002，我不想要了” | `tools=["cancelOrder"]`，数据库订单 `status=5`、`pay_status=2`、`cancel_reason=用户不想要了`，SKU 1005 库存 `200→201`；重复取消返回失败原因，不重复退款 |
-| 历史与多轮 | `GET /user/chat/history` 返回 user/assistant 消息与来源；Redis `chat:session:{sessionId}` 存在且 TTL 约 24h；同一会话追问“那它有50ml的吗？多少钱？”正确结合上下文回答 50ml/129.00 元 |
+| 登录 | `POST /user/user/login`（`{"code":"demo"}`） |
+| 商品 | `GET /user/product/list?categoryId=`、`GET /user/product/{spuId}`、`GET /user/product/search?keyword=&categoryId=` |
+| 组合套餐 | `GET /user/combo/list?categoryId=`、`GET /user/combo/items/{spuId}` |
+| 分类 / 地址 / 店铺 | `GET /user/category/list?type=`、`/user/addressBook/**`、`GET /user/shop/status` |
+| 购物车 | `POST /user/shoppingCart/add`、`POST /user/shoppingCart/sub`（body `{"skuId":1001}`）、`GET /user/shoppingCart/list`、`DELETE /user/shoppingCart/clean` |
+| 订单 | `POST /user/order/submit`、`PUT /user/order/payment`、`GET /user/order/historyOrders`、`GET /user/order/orderDetail/{id}`、`PUT /user/order/cancel/{id}`、`POST /user/order/repetition/{id}`、`GET /user/order/remindShipment/{id}` |
+| AI 对话 | `POST /user/chat/stream`、`GET /user/chat/sessions`、`GET /user/chat/history?sessionId=` |
+
+### 管理端
+
+| 模块 | 端点 |
+| --- | --- |
+| 员工 | `POST /admin/employee/login` 等（保留） |
+| 分类 | `POST /admin/category`、`GET /page`、`PUT`、`DELETE?id=`、`POST /status/{status}?id=`、`GET /list?type=` |
+| 商品 | `POST /admin/product`、`GET /page`、`GET /{spuId}`、`PUT`、`DELETE?ids=`、`GET /list`、`POST /status/{status}?spuId=` |
+| SKU | `POST /admin/product/sku`、`PUT /admin/product/sku`、`DELETE /admin/product/sku/{skuId}`、`POST /admin/product/sku/status/{status}?skuId=` |
+| 组合套餐 | `POST /admin/combo`、`GET /page`、`GET /{spuId}`、`PUT`、`DELETE?ids=`、`POST /status/{status}?spuId=`、`GET /list` |
+| 订单 | `GET /admin/order/conditionSearch`、`/statistics`、`/details/{id}`；`PUT /ship/{id}`、`/reject`、`/cancel`、`/complete/{id}` |
+| 工作台 / 报表 | `GET /admin/workspace/businessData`、`/overviewOrders`、`/overviewProducts`、`/overviewCombos`；`GET /admin/report/*` |
+| 店铺 / 上传 | `PUT /admin/shop/{status}`、`GET /admin/shop/status`；`POST /admin/common/upload`（本地 `uploads/`，静态 `/uploads/**`） |
+| 知识库 | `POST /admin/knowledge/import`（multipart：`file`、可选 `title`）、`GET /admin/knowledge/page`、`DELETE /admin/knowledge/{id}`、`POST /admin/knowledge/rebuild` |
+| 内部检索 | `POST /internal/retrieval/search`（请求头 `X-Internal-Token`） |
+
+## 验收示例
+
+以下命令使用 `BASE` 变量，按后端端口调整（默认 `8080`）：
+
+```bash
+BASE=${BASE:-http://127.0.0.1:8080}
+
+# 1. 管理员登录
+ATOKEN=$(curl -s -X POST "$BASE/admin/employee/login" -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"123456"}' | jq -r '.data.token')
+
+# 2. 用户模拟登录（demo 已预置收货地址 id=1 与演示订单）
+UTOKEN=$(curl -s -X POST "$BASE/user/user/login" -H 'Content-Type: application/json' \
+  -d '{"code":"demo"}' | jq -r '.data.token')
+
+# 3. 浏览商品（仅上架商品与上架 SKU）
+curl -s "$BASE/user/product/list?categoryId=1" -H "authentication: $UTOKEN" | jq
+
+# 4. 按 SKU 加购
+curl -s -X POST "$BASE/user/shoppingCart/add" -H "authentication: $UTOKEN" \
+  -H 'Content-Type: application/json' -d '{"skuId":1001}'
+
+# 5. 下单（金额由服务端按 SKU 实时价重算，忽略客户端 amount）
+ORDER=$(curl -s -X POST "$BASE/user/order/submit" -H "authentication: $UTOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"addressBookId":1,"payMethod":1,"remark":"curl 验收","shippingType":1}')
+ONUM=$(echo "$ORDER" | jq -r '.data.orderNumber')
+OID=$(echo "$ORDER" | jq -r '.data.id')
+
+# 6. 模拟支付
+curl -s -X PUT "$BASE/user/order/payment" -H "authentication: $UTOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"orderNumber\":\"$ONUM\",\"payMethod\":1}" | jq
+
+# 7. 查询订单详情：返回 productName / productId / skuId / specJson，不再出现 dishName / setmealId
+curl -s "$BASE/user/order/orderDetail/$OID" -H "authentication: $UTOKEN" | jq
+
+# 8. AI 导购（SSE）
+curl -s -N -X POST "$BASE/user/chat/stream" -H "authentication: $UTOKEN" \
+  -H 'Content-Type: application/json' -d '{"message":"拆封后还能退吗"}'
+```
+
+取消订单（状态 1/2 可取消）会回补库存，已支付订单 `pay_status` 置为 `2`。可用 SQL 验证：
+
+```sql
+SELECT sku_id, stock FROM product_sku WHERE sku_id = 1001;
+SELECT number, status, pay_status, cancel_reason FROM orders ORDER BY id DESC LIMIT 5;
+```
+
+## 测试
+
+```bash
+mvn clean test        # 后端 117 个测试
+cd mall-frontend && npm run build
+```
+
+| 测试分组 | 数量 | 覆盖内容 |
+| --- | --- | --- |
+| 商城业务与接口 | 45 | 商品/SKU、组合套餐、购物车、订单计价/扣库存/取消回补/超时、模拟登录、`Result` 与异常处理 |
+| RAG 基础设施 | 32 | 切分、分词、BM25、向量编解码与内存索引、Embedding 客户端、混合检索、知识索引、内部检索接口 |
+| 智能导购 Agent | 40 | 意图识别、工具注册与调用、订单/商品工具、会话持久化、Redis 上下文、SSE 事件顺序、工具先行、无检索硬门禁、来源校验、离线降级 |
+
+## 说明与边界
+
+- **范围**：单商户自营商城；不做真实微信/支付宝支付、不做多商户、不做复杂推荐引擎、不做微服务拆分
+- **AI 依赖**：使用阿里云百炼 OpenAI 兼容协议，未引入 Spring AI（其 1.x/2.x 依赖 Spring Boot 3/4）；Function Calling 通过自定义 `@AiTool`/`@AiToolParam` + `ToolRegistry` 实现
+- **向量存储**：当前为演示规模的内存索引 + MySQL `LONGBLOB` 持久化，检索接口已抽象为 `RetrievalService`/`VectorStore`，可替换为 Redis Stack Vector 或 Milvus
+- **前端**：使用 Hash 路由以兼容 Vite 代理与静态部署；默认代理后端 `8080`，可用 `VITE_BACKEND_URL` 覆盖
+- **数据说明**：`sql/mall_data.sql` 中商品图片使用外网占位图，离线时前端自动显示首字母渐变占位；真实模型输出依赖所用百炼模型与工作空间
+- **安全**：`api.txt`、`.env`、上传目录、构建产物与依赖目录均已 `.gitignore`；请勿把真实 API Key 提交到仓库
