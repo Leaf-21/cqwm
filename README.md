@@ -70,37 +70,33 @@ SPU/SKU 双层商品 · 组合套餐 · 库存原子扣减 · 混合检索 Dense
 ## 系统架构
 
 ```text
-┌──────────────────────────── 浏览器（Vue 3 + Element Plus）────────────────────────────┐
-│  用户端 H5：商城首页 / 购物车 / 我的订单 / AI 智能导购                                   │
-│  管理后台：数据看板 / 分类 / 商品与 SKU / 组合套餐 / 订单管理 / 知识库管理                 │
-└───────────────────────────────────────┬──────────────────────────────────────────────┘
-                                        │ Vite 代理 /user /admin /internal /uploads
-┌───────────────────────────────────────▼──────────────────────────────────────────────┐
-│                         sky-server（Spring Boot 2.7.3）                               │
-│  JWT 拦截器（管理端 token / 用户端 authentication）                                    │
-│                                                                                        │
-│  Controller ──▶ Service ──▶ Mapper（MyBatis XML）──▶ MySQL 8                            │
-│       │             │                                                                  │
-│       │             ├─▶ Redis：店铺状态 / 缓存 / chat:session:{sessionId}               │
-│       │             │                                                                  │
-│       ▼             ▼                                                                  │
-│  ┌────────────── RAG 检索链路 ──────────────┐   ┌────────────── Agent 链路 ─────────┐  │
-│  │ KnowledgeBootstrap → DocumentChunker     │   │ ChatAgentService                    │  │
-│  │   ├─ 商品 SKU 文档（source_id=skuId）     │   │  1. 会话 / Redis 最近 10 轮          │  │
-│  │   ├─ 规则文档（docTitle/chunkIndex）      │   │  2. 校验 retrievalEnabled / 意图     │  │
-│  │   └─ EmbeddingClient → knowledge_chunk   │   │  3. 调用 HybridRetrieval（两域 Top4） │  │
-│  │        └─ embedding LONGBLOB             │   │  4. 注入上下文 → 工具规划（非流式）   │  │
-│  │ InMemoryVectorStore（余弦）+ BM25（LIKE） │   │  5. ToolInvoker 执行真实业务工具      │  │
-│  │        └─ 加权 RRF → 阈值过滤 → TopK     │   │  6. qwen3.8-flash stream=true        │  │
-│  └──────────────────┬───────────────────────┘   │  7. 来源校验 → SSE delta/done         │  │
-│                     │                           └──────────────────┬──────────────────┘  │
-└─────────────────────┼──────────────────────────────────────────────┼─────────────────────┘
-                      │ OpenAI 兼容 /embeddings                      │ /chat/completions
-                      ▼                                              ▼
-              ┌─────────────────────────────────────────────────────────────┐
-              │            阿里云百炼（OpenAI 兼容模式）                       │
-              │   qwen3.7-text-embedding-flash  ·  qwen3.8-flash             │
-              └─────────────────────────────────────────────────────────────┘
++------------------------------------------------------------------------------------------+
+| 浏览器：Vue 3 + Element Plus（mall-frontend）                                            |
+| 用户端 H5：商城首页 / 购物车 / 我的订单 / AI 智能导购                                    |
+| 管理后台：数据看板 / 分类 / 商品与 SKU / 组合套餐 / 订单 / 知识库                        |
++---------------------------------------------+--------------------------------------------+
+                                              | Vite 代理：/user /admin /internal /uploads
++---------------------------------------------+--------------------------------------------+
+| sky-server（Spring Boot 2.7.3）                                                          |
+| JWT 拦截器：管理端 token / 用户端 authentication                                         |
+| Controller -> Service -> Mapper (MyBatis XML) -> MySQL 8                                 |
+| Redis：店铺状态 / 缓存 / chat:session:{sessionId}                                        |
+|                                                                                          |
+|  +----------------------------------------+  +----------------------------------------+  |
+|  | RAG 检索链路                           |  | Agent 对话链路                         |  |
+|  | 1. 商品 SKU 文档 (skuId)               |  | 1. 会话 + Redis 最近 10 轮             |  |
+|  | 2. 规则文档 (docTitle/chunk)           |  | 2. RAG 商品/规则各取 Top4              |  |
+|  | 3. Embedding -> knowledge_chunk        |  | 3. 规划轮 (stream=false)               |  |
+|  | 4. InMemoryVectorStore (cosine)        |  | 4. 工具：queryOrder / cancel           |  |
+|  | 5. BM25 (MySQL LIKE candidates)        |  | 5. 最终流式回答 + 来源校验             |  |
+|  | 6. Weighted RRF -> 阈值 -> TopK        |  | 6. SSE: delta/sources/done             |  |
+|  +----------------------------------------+  +----------------------------------------+  |
++---------------------------------------------+--------------------------------------------+
+                                              | OpenAI 兼容：/embeddings + /chat/completions
++---------------------------------------------+--------------------------------------------+
+| 阿里云百炼（OpenAI 兼容模式）                                                            |
+| qwen3.7-text-embedding-flash (1024 维)  |  qwen3.8-flash (chat + tools)                  |
++------------------------------------------------------------------------------------------+
 ```
 
 ---
